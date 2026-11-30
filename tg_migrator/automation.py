@@ -93,17 +93,21 @@ class AutomationController:
         publisher,
         config: AutomationConfig,
         ai_captions=None,
+        *,
+        join_delay: float = 1.5,
     ):
         self.client = client
         self.state = state
         self.publisher = publisher
         self.config = config
         self.ai_captions = ai_captions
+        self.join_delay = join_delay
         self.timezone = MOSCOW
         self.account_id: int | None = None
         self._chat_sources: dict[int, str] = {}
         self._cancel = asyncio.Event()
         self._metadata_refresh_lock = asyncio.Lock()
+        self._last_recorded_errors: dict[str, str] = {}
 
     def _fresh_days(self) -> int:
         return int(self.state.get_setting("fresh_days", str(self.config.fresh_days)))
@@ -131,21 +135,134 @@ class AutomationController:
             raise ValueError("Тип публикации: any, video, image или news.")
         return kind, "content"
 
+    def _record_error_once(
+        self,
+        setting_key: str,
+        event_kind: str,
+        exc: Exception,
+        *,
+        queue_item_id: str | None = None,
+    ) -> None:
+        message = f"{exc.__class__.__name__}: {exc}"[:1000]
+        try:
+            self.state.set_setting(setting_key, message)
+            if self._last_recorded_errors.get(event_kind) != message:
+                self.state.record_event(
+                    event_kind,
+                    queue_item_id=queue_item_id,
+                    error=message,
+                )
+                self._last_recorded_errors[event_kind] = message
+        except Exception:
+            pass
+
+    def _clear_error(self, setting_key: str, event_kind: str) -> None:
+        self._last_recorded_errors.pop(event_kind, None)
+        try:
+            if self.state.get_setting(setting_key):
+                self.state.set_setting(setting_key, "")
+        except Exception:
+            pass
+
+    async def _safe_dialogs(self) -> list:
+        try:
+            return list(await self.client.get_dialogs() or ())
+        except Exception:
+            return []
+
+    async def _sync_sources_and_destination(self) -> None:
+        dialogs = await self._safe_dialogs()
+        dialog_by_id: dict[int, object] = {}
+        dialog_by_username: dict[str, object] = {}
+        for dialog in dialogs:
+            entity = getattr(dialog, "entity", dialog)
+            if entity is None:
+                continue
+            dialog_by_id[_entity_peer_id(entity)] = entity
+            username = getattr(entity, "username", None)
+            if username:
+                dialog_by_username[str(username).lower()] = entity
+
+        try:
+            dest = await self.client.get_entity(self.config.destination)
+        except Exception:
+            if isinstance(self.config.destination, int):
+                dest = dialog_by_id.get(self.config.destination)
+            else:
+                dest = dialog_by_username.get(str(self.config.destination).lower())
+        if dest is not None:
+            dest_dialog = dialog_by_id.get(_entity_peer_id(dest), dest)
+            is_public_dest = not str(self.config.destination).lstrip("-").isdigit() or bool(
+                getattr(dest, "username", None)
+            )
+            if is_public_dest and bool(getattr(dest_dialog, "left", False)):
+                try:
+                    await self.client(JoinChannelRequest(dest))
+                except UserAlreadyParticipantError:
+                    pass
+                except Exception:
+                    pass
+
+        if not self.state.sources():
+            peer, _ = await self.add_source(str(self.config.initial_source))
+            self.state.update_source_availability(peer, "available")
+            return
+
+        joined_now = 0
+        for source in self.state.sources():
+            try:
+                entity = await self.client.get_entity(source.peer)
+            except Exception:
+                entity = None
+                try:
+                    entity = dialog_by_id.get(int(source.peer))
+                except (TypeError, ValueError):
+                    entity = dialog_by_username.get(source.peer.lower())
+            if entity is None:
+                self.state.update_source_availability(
+                    source.peer,
+                    "unavailable",
+                    "Канал недоступен для текущего аккаунта",
+                )
+                continue
+
+            peer_id = _entity_peer_id(entity)
+            dialog_entity = dialog_by_id.get(peer_id)
+            already_in = dialog_entity is not None and not bool(
+                getattr(dialog_entity, "left", False)
+            )
+            is_public = not str(source.peer).lstrip("-").isdigit() or bool(
+                getattr(entity, "username", None)
+            )
+            if is_public and (not already_in or bool(getattr(entity, "left", False))):
+                if joined_now > 0 and self.join_delay > 0:
+                    await asyncio.sleep(self.join_delay)
+                try:
+                    await self.client(JoinChannelRequest(entity))
+                except UserAlreadyParticipantError:
+                    pass
+                except Exception as exc:
+                    self.state.update_source_availability(
+                        source.peer,
+                        "unavailable",
+                        f"{exc.__class__.__name__}: {exc}",
+                    )
+                    continue
+                joined_now += 1
+
+            self._chat_sources[peer_id] = source.peer
+            self.state.update_source_availability(source.peer, "available")
+
     async def initialize(self) -> None:
         self.account_id = int((await self.client.get_me()).id)
+        previous_account = self.state.get_setting("telegram_account_id")
+        self.state.set_setting("telegram_account_id", str(self.account_id))
+        if previous_account != str(self.account_id):
+            self._clear_error("scheduler_last_error", "schedule_error")
+            self._clear_error("worker_last_error", "refill_error")
         self.state.recover_interrupted()
         self._skip_existing_advertising_items()
-        if not self.state.sources():
-            await self.add_source(str(self.config.initial_source))
-        else:
-            for source in self.state.sources():
-                try:
-                    entity = await self.client.get_entity(source.peer)
-                except Exception:
-                    entity = await self._entity_from_dialogs(source.peer)
-                if entity is None:
-                    continue
-                self._chat_sources[_entity_peer_id(entity)] = source.peer
+        await self._sync_sources_and_destination()
         await self.import_target_history()
         if not self.state.slots():
             for slot in DEFAULT_SLOTS:
@@ -496,8 +613,10 @@ class AutomationController:
             return None
         await self.publisher.publish(item)
         self.state.set_setting("last_published_source", item.source)
+        self._clear_error("scheduler_last_error", "schedule_error")
+        self._clear_error("worker_last_error", "refill_error")
         self._rebalance_queue()
-        return item
+        return self.state.queue_item(item.id) or item
 
     async def publish_item(self, item_id: str) -> QueueItem:
         item = self.state.claim_item(item_id)
@@ -509,6 +628,8 @@ class AutomationController:
             self.state.release(item.id)
             raise
         self.state.set_setting("last_published_source", item.source)
+        self._clear_error("scheduler_last_error", "schedule_error")
+        self._clear_error("worker_last_error", "refill_error")
         return self.state.queue_item(item.id) or item
 
     def _claim_smart(
@@ -759,8 +880,22 @@ class AutomationController:
             return False
         item = await self.publish_next(slot.kind, slot.source)
         if item is None:
+            self.state.record_event(
+                "schedule_empty",
+                result={"slot": run_time, "kind": slot.kind, "source": slot.source},
+            )
             await self.notify(f"Слот {run_time}: подходящего поста нет.")
             return False
+        self.state.record_event(
+            "schedule_published",
+            queue_item_id=item.id,
+            result={
+                "slot": run_time,
+                "kind": slot.kind,
+                "source": item.source,
+                "max_mid": item.max_mid,
+            },
+        )
         return True
 
     async def scheduler(self, sleep=asyncio.sleep) -> None:
@@ -774,13 +909,7 @@ class AutomationController:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                try:
-                    self.state.set_setting(
-                        "scheduler_last_error",
-                        f"{exc.__class__.__name__}: {exc}"[:1000],
-                    )
-                except Exception:
-                    pass
+                self._record_error_once("scheduler_last_error", "schedule_error", exc)
                 await self.notify(f"Ошибка расписания, повторяю: {exc}")
             await sleep(20)
 
@@ -791,7 +920,10 @@ class AutomationController:
                 if any(source.category == "news" for source in self.state.sources()):
                     await self.refill(required_kind="news")
             except Exception as exc:
+                self._record_error_once("worker_last_error", "refill_error", exc)
                 await self.notify(f"Ошибка пополнения очереди: {exc}")
+            else:
+                self._clear_error("worker_last_error", "refill_error")
             await asyncio.sleep(self.config.refill_interval)
 
     async def _respond_queue(self, event) -> None:

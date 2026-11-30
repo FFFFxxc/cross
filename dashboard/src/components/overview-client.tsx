@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { api } from "@/lib/client-api";
+import { activityLabel } from "./activity-list";
 import { AppShell } from "./app-shell";
 import { StatusCards } from "./status-cards";
 
@@ -26,7 +27,7 @@ export function OverviewClient() {
       {error ? <p role="alert" className="notice error">{error}</p> : null}
       {overview ? <StatusCards overview={overview} /> : <p className="notice">Проверяю состояние…</p>}
       {overview?.latestActivity ? (
-        <section className="panel"><h2>Последнее действие</h2><p>{overview.latestActivity.kind} · {overview.latestActivity.status}</p>{overview.latestActivity.error ? <p className="error">{overview.latestActivity.error}</p> : null}</section>
+        <section className="panel"><h2>Последнее действие</h2><p>{activityLabel(overview.latestActivity.kind)} · {overview.latestActivity.status}</p>{overview.latestActivity.error ? <p className="error">{overview.latestActivity.error}</p> : null}</section>
       ) : null}
     </AppShell>
   );

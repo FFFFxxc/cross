@@ -78,14 +78,52 @@ async def maintain_connection(client, sleep=asyncio.sleep) -> None:
             retry_delay = min(retry_delay * 2, 300)
 
 
+_DISCONNECT_ERROR_MESSAGE = (
+    "ConnectionError: Telegram-сессия отключена и переподключается"
+)
+
+
 async def worker_heartbeat_loop(
     state: MigrationState,
     *,
+    client=None,
     interval: int = 30,
     sleep=asyncio.sleep,
 ) -> None:
+    disconnected_ticks = 0
     while True:
         state.touch_worker_heartbeat()
+        if (
+            client is not None
+            and hasattr(client, "is_connected")
+            and hasattr(state, "set_setting")
+        ):
+            try:
+                connected = bool(client.is_connected())
+            except Exception:
+                connected = False
+            if connected:
+                disconnected_ticks = 0
+                try:
+                    if (
+                        hasattr(state, "get_setting")
+                        and state.get_setting("worker_last_error") == _DISCONNECT_ERROR_MESSAGE
+                    ):
+                        state.set_setting("worker_last_error", "")
+                except Exception:
+                    pass
+            else:
+                disconnected_ticks += 1
+                if disconnected_ticks >= 3:
+                    try:
+                        if hasattr(state, "get_setting") and not state.get_setting(
+                            "worker_last_error"
+                        ):
+                            state.set_setting(
+                                "worker_last_error", _DISCONNECT_ERROR_MESSAGE
+                            )
+                    except Exception:
+                        pass
         await sleep(interval)
 
 
@@ -356,7 +394,7 @@ async def _run_automation_watcher(
             asyncio.create_task(action_runner.loop(), name="dashboard-actions"),
             asyncio.create_task(ai_captions.loop(), name="ai-captions"),
             asyncio.create_task(
-                worker_heartbeat_loop(state),
+                worker_heartbeat_loop(state, client=client),
                 name="worker-heartbeat",
             ),
         ]

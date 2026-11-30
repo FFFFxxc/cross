@@ -20,6 +20,16 @@ function workerStatus(heartbeat: string | undefined) {
   return { state: "offline", heartbeatAt: heartbeat };
 }
 
+function serviceStatus(heartbeat: string | undefined, lastError: string | undefined) {
+  const base = workerStatus(heartbeat);
+  const error = lastError?.trim() || null;
+  return {
+    ...base,
+    state: base.state !== "offline" && error ? "error" : base.state,
+    lastError: error,
+  };
+}
+
 export async function GET() {
   const [counts, settings, activity] = await Promise.all([
     query<CountRow>(
@@ -30,6 +40,7 @@ export async function GET() {
        WHERE key = ANY($1::text[])`,
       [[
         "worker_heartbeat_at",
+        "worker_last_error",
         "scheduler_heartbeat_at",
         "scheduler_last_error",
         "fresh_days",
@@ -45,11 +56,8 @@ export async function GET() {
   ]);
   const values = Object.fromEntries(settings.map((item) => [item.key, item.value]));
   return privateJson({
-    worker: workerStatus(values.worker_heartbeat_at),
-    scheduler: {
-      ...workerStatus(values.scheduler_heartbeat_at),
-      lastError: values.scheduler_last_error || null,
-    },
+    worker: serviceStatus(values.worker_heartbeat_at, values.worker_last_error),
+    scheduler: serviceStatus(values.scheduler_heartbeat_at, values.scheduler_last_error),
     queue: Object.fromEntries(counts.map((item) => [item.status, Number(item.total)])),
     settings: {
       freshDays: Number(values.fresh_days || 0),
