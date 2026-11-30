@@ -25,12 +25,18 @@ export function ActivityList({ actions }: { actions: Activity[] }) {
   );
 }
 
-function activityLabel(kind: string) {
+export function activityLabel(kind: string) {
   const labels: Record<string, string> = {
     ai_caption_generated: "AI · подпись готова",
     ai_caption_failed: "AI · подпись не создана",
     ai_provider_error: "AI · ошибка провайдера",
     ai_test: "AI · проверка модели",
+    schedule_published: "Расписание · опубликовано",
+    schedule_empty: "Расписание · нет подходящего поста",
+    schedule_error: "Расписание · ошибка публикации",
+    refill_error: "Воркер · ошибка пополнения",
+    publish_now: "Очередь · ручная публикация",
+    scan: "Источники · сбор постов",
   };
   return labels[kind] || kind;
 }

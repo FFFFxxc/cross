@@ -47,12 +47,13 @@ def message(
     reaction_results = (
         [SimpleNamespace(count=reactions)] if reactions else []
     )
+    base_day = datetime.now(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ) - timedelta(days=1)
     return SimpleNamespace(
         id=message_id,
         chat_id=chat_id,
-        date=published_at or datetime(
-            2026, 8, 13, 12 + message_id % 10, tzinfo=timezone.utc
-        ),
+        date=published_at or (base_day + timedelta(hours=12 + message_id % 10)),
         raw_text=f"post {message_id}",
         message=f"post {message_id}",
         entities=[],
@@ -1079,6 +1080,117 @@ class AutomationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(publisher.calls), 1)
         self.assertTrue(self.state.claim_slot(datetime(2026, 8, 14).date(), "14:00"))
+
+    async def test_initialize_joins_configured_sources_destination_and_clears_stale_errors(self):
+        from telethon.tl.functions.channels import JoinChannelRequest
+
+        class SwitchClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.me_id = 8716814715
+                self.dest_entity = SimpleNamespace(
+                    id=-300, username="webnmy", title="2D Web", left=True
+                )
+                self.source_a = SimpleNamespace(
+                    id=-101, username="animeworldmem", title="Anime World", left=True
+                )
+                self.source_b = SimpleNamespace(
+                    id=-102, username="an1mehub", title="Anime Hub", left=False
+                )
+
+            async def get_me(self):
+                return SimpleNamespace(id=self.me_id)
+
+            async def get_dialogs(self):
+                return [SimpleNamespace(entity=self.dest_entity)]
+
+            async def get_entity(self, peer):
+                name = str(peer).lstrip("@")
+                if name == "webnmy":
+                    return self.dest_entity
+                if name == "animeworldmem":
+                    return self.source_a
+                if name == "an1mehub":
+                    return self.source_b
+                return await super().get_entity(peer)
+
+        self.state.add_source("animeworldmem", "Anime World")
+        self.state.add_source("an1mehub", "Anime Hub")
+        self.state.set_setting("telegram_account_id", "8528395173")
+        self.state.set_setting("scheduler_last_error", "PeerIdInvalidError: old frozen error")
+        self.state.set_setting("worker_last_error", "ConnectionError: old disconnect")
+        client = SwitchClient()
+        controller = AutomationController(
+            client,
+            self.state,
+            FakePublisher(self.state),
+            config(),
+            join_delay=0,
+        )
+
+        await controller.initialize()
+
+        joined_peers = [
+            getattr(req.channel, "username", None)
+            for req in client.joined
+            if isinstance(req, JoinChannelRequest)
+        ]
+        self.assertEqual(joined_peers, ["webnmy", "animeworldmem", "an1mehub"])
+        self.assertEqual(self.state.get_setting("telegram_account_id"), "8716814715")
+        self.assertEqual(self.state.get_setting("scheduler_last_error"), "")
+        self.assertEqual(self.state.get_setting("worker_last_error"), "")
+        self.assertEqual(
+            {source.peer: source.availability for source in self.state.sources()},
+            {"animeworldmem": "available", "an1mehub": "available"},
+        )
+
+    async def test_scheduler_and_run_due_record_events_and_clear_error_on_publish(self):
+        controller, _ = await self.controller()
+        self.state.enqueue(
+            "animeworldmem", "message:50", (50,), "video", 10, datetime.now(timezone.utc)
+        )
+        now = datetime(2026, 8, 14, 14, 5, tzinfo=controller.timezone)
+        self.assertTrue(await controller.run_due(now))
+        published_action = self.state.recent_actions(1)[0]
+        self.assertEqual(published_action.kind, "schedule_published")
+        self.assertEqual(published_action.status, "completed")
+        self.assertEqual(published_action.result["max_mid"], "mid-1")
+
+        empty_now = datetime(2026, 8, 15, 14, 5, tzinfo=controller.timezone)
+        self.assertFalse(await controller.run_due(empty_now))
+        empty_action = self.state.recent_actions(1)[0]
+        self.assertEqual(empty_action.kind, "schedule_empty")
+        self.assertEqual(empty_action.status, "completed")
+
+        calls = 0
+
+        async def failing_run_due():
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("PeerIdInvalidError: frozen")
+
+        async def stop_after_two(_seconds):
+            if calls >= 2:
+                raise asyncio.CancelledError
+
+        controller.run_due = failing_run_due
+        with self.assertRaises(asyncio.CancelledError):
+            await controller.scheduler(sleep=stop_after_two)
+
+        error_actions = [
+            action
+            for action in self.state.recent_actions(10)
+            if action.kind == "schedule_error"
+        ]
+        self.assertEqual(len(error_actions), 1)
+        self.assertEqual(error_actions[0].status, "failed")
+        self.assertIn("frozen", self.state.get_setting("scheduler_last_error"))
+
+        self.state.enqueue(
+            "animeworldmem", "message:51", (51,), "video", 20, datetime.now(timezone.utc)
+        )
+        await controller.publish_next("video", refill=False)
+        self.assertEqual(self.state.get_setting("scheduler_last_error"), "")
 
 
 if __name__ == "__main__":

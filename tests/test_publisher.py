@@ -4,10 +4,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+from telethon.errors import MessageNotModifiedError, PeerIdInvalidError
 from telethon.tl.types import MessageEntityBold, MessageEntityItalic
 
 from tg_migrator.max_client import AmbiguousMaxSendError, MaxAttachment
-from tg_migrator.publisher import PostPublisher, _split_text, telegram_entities_to_max_html
+from tg_migrator.publisher import (
+    PostPublisher,
+    PreDeliveryPublishError,
+    _split_text,
+    telegram_entities_to_max_html,
+)
 from tg_migrator.state import MigrationState
 
 
@@ -300,6 +306,7 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(visible, "А" * 3500)
             self.assertEqual(len(max_client.sends[0][1]), 0)
             self.assertIn("НАШ ТГК", max_client.sends[1][0])
+            state.close()
 
     async def test_webpage_preview_is_not_uploaded_as_a_file(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -328,6 +335,93 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(telegram.downloaded, [])
             self.assertEqual(max_client.uploads, [])
+            state.close()
+
+    async def test_pre_delivery_telegram_rpc_errors_release_item_to_pending(self):
+        class FailingTelegramClient(FakeTelegramClient):
+            def __init__(self, messages, *, get_error=None, forward_error=None):
+                super().__init__(messages)
+                self.get_error = get_error
+                self.forward_error = forward_error
+
+            async def get_messages(self, source, ids):
+                if self.get_error is not None:
+                    raise self.get_error
+                return await super().get_messages(source, ids)
+
+            async def forward_messages(self, destination, ids, **kwargs):
+                if self.forward_error is not None:
+                    raise self.forward_error
+                return await super().forward_messages(destination, ids, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = MigrationState(Path(directory) / "state.sqlite3")
+            first = state.enqueue(
+                "source", "message:1", (1,), "video", 10, datetime.now(timezone.utc)
+            )
+            second = state.enqueue(
+                "source", "message:2", (2,), "video", 5, datetime.now(timezone.utc)
+            )
+            claimed_first = state.claim_item(first.id)
+            pub_forward_fail = PostPublisher(
+                FailingTelegramClient(
+                    {1: video_message(1)},
+                    forward_error=PeerIdInvalidError(request=None),
+                ),
+                state,
+                "webnmy",
+                FakeMaxClient(),
+                default_signature=("НАШ ТГК", "https://t.me/webm4ik"),
+            )
+            with self.assertRaises(PreDeliveryPublishError):
+                await pub_forward_fail.publish(claimed_first)
+            self.assertEqual(state.queue_item(first.id).status, "pending")
+            self.assertEqual(state.queue_item(first.id).telegram_message_ids, ())
+
+            claimed_second = state.claim_item(second.id)
+            pub_get_fail = PostPublisher(
+                FailingTelegramClient(
+                    {2: video_message(2)},
+                    get_error=ConnectionError("Cannot send requests while disconnected"),
+                ),
+                state,
+                "webnmy",
+                FakeMaxClient(),
+                default_signature=("НАШ ТГК", "https://t.me/webm4ik"),
+            )
+            with self.assertRaises(PreDeliveryPublishError):
+                await pub_get_fail.publish(claimed_second)
+            self.assertEqual(state.queue_item(second.id).status, "pending")
+            state.close()
+
+    async def test_telegram_delivery_saved_before_edit_and_not_modified_ignored(self):
+        class EditNotModifiedClient(FakeTelegramClient):
+            async def edit_message(self, destination, sent, **kwargs):
+                raise MessageNotModifiedError(request=None)
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = MigrationState(Path(directory) / "state.sqlite3")
+            item = state.enqueue(
+                "source", "message:1", (1,), "video", 1, datetime.now(timezone.utc)
+            )
+            claimed = state.claim("video")
+            max_client = FakeMaxClient()
+            publisher = PostPublisher(
+                EditNotModifiedClient({1: video_message(1)}),
+                state,
+                "webnmy",
+                max_client,
+                default_signature=("НАШ ТГК", "https://t.me/webm4ik"),
+            )
+
+            result = await publisher.publish(claimed)
+
+            self.assertEqual(result.telegram_message_ids, (501,))
+            saved = state.queue_item(item.id)
+            self.assertEqual(saved.status, "published")
+            self.assertEqual(saved.telegram_message_ids, (501,))
+            self.assertEqual(len(max_client.sends), 1)
+            state.close()
 
 
 if __name__ == "__main__":

@@ -56,6 +56,35 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.touch_worker_heartbeat.call_count, 2)
         self.assertEqual(waits, [17, 17])
 
+    async def test_worker_heartbeat_tracks_prolonged_disconnect_and_clears_on_reconnect(self):
+        settings = {}
+        state = SimpleNamespace(
+            touch_worker_heartbeat=Mock(),
+            get_setting=lambda key, default=None: settings.get(key, default),
+            set_setting=lambda key, value: settings.__setitem__(key, value),
+        )
+        connected_states = iter([False, False, False, True])
+        client = SimpleNamespace(is_connected=lambda: next(connected_states))
+        ticks = 0
+
+        async def stop_after_four(_seconds):
+            nonlocal ticks
+            ticks += 1
+            if ticks == 3:
+                self.assertIn("отключена", settings.get("worker_last_error", ""))
+            if ticks >= 4:
+                raise StopSignal()
+
+        with self.assertRaises(StopSignal):
+            await worker_heartbeat_loop(
+                state,
+                client=client,
+                interval=1,
+                sleep=stop_after_four,
+            )
+
+        self.assertEqual(settings.get("worker_last_error"), "")
+
     async def test_transient_telegram_disconnect_reconnects_before_retrying(self):
         client = FakeClient()
 

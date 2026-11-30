@@ -42,9 +42,11 @@ h2 { letter-spacing: -.025em; }
 .status-card, .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 22px; }
 .status-card p { color: var(--muted); margin: 0 0 12px; }
 .status-card strong { font-size: 28px; }
+.status-card small { display: block; margin-top: 8px; line-height: 1.35; overflow-wrap: anywhere; }
 .status-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; float: right; background: var(--muted); }
 .status-dot.active { background: var(--green); box-shadow: 0 0 16px var(--green); }
 .status-dot.delayed { background: var(--orange); }
+.status-dot.error { background: var(--red); box-shadow: 0 0 16px var(--red); }
 .status-dot.offline { background: var(--red); }
 .panel { margin-top: 16px; }
 

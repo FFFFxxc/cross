@@ -7,11 +7,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlparse
 
+from telethon.errors import MessageNotModifiedError, RPCError
 from telethon.helpers import add_surrogate, del_surrogate
 
 from .max_client import AmbiguousMaxSendError, MaxAttachment, MaxClient
 from .selection import sanitize_message_text
 from .state import MigrationState, QueueItem
+
+
+class PreDeliveryPublishError(RuntimeError):
+    """Telegram failed cleanly before forwarding or sending anything."""
 
 
 @dataclass(frozen=True)
@@ -174,10 +179,15 @@ class PostPublisher:
         self.ai_captions = ai_captions
 
     async def _messages(self, item: QueueItem) -> list:
-        values = await self.client.get_messages(
-            item.source,
-            ids=list(item.message_ids),
-        )
+        try:
+            values = await self.client.get_messages(
+                item.source,
+                ids=list(item.message_ids),
+            )
+        except (ConnectionError, TimeoutError, OSError, RPCError) as exc:
+            raise PreDeliveryPublishError(
+                f"{exc.__class__.__name__}: {exc}"
+            ) from exc
         messages = list(values) if isinstance(values, (list, tuple)) else [values]
         by_id = {message.id: message for message in messages if message is not None}
         ordered = [by_id[value] for value in item.message_ids if value in by_id]
@@ -188,13 +198,20 @@ class PostPublisher:
     async def _telegram_stage(self, item: QueueItem, messages: list) -> tuple[int, ...]:
         if item.telegram_message_ids:
             return item.telegram_message_ids
-        forwarded = await self.client.forward_messages(
-            self.destination,
-            list(item.message_ids),
-            from_peer=item.source,
-            drop_author=True,
-        )
+        try:
+            forwarded = await self.client.forward_messages(
+                self.destination,
+                list(item.message_ids),
+                from_peer=item.source,
+                drop_author=True,
+            )
+        except (ConnectionError, TimeoutError, OSError, RPCError) as exc:
+            raise PreDeliveryPublishError(
+                f"{exc.__class__.__name__}: {exc}"
+            ) from exc
         sent = list(forwarded) if isinstance(forwarded, (list, tuple)) else [forwarded]
+        ids = tuple(int(message.id) for message in sent)
+        self.state.save_telegram_delivery(item.id, ids)
         source_has_text = any(_message_text(message)[0].strip() for message in messages)
         ai_caption = item.ai_caption if not source_has_text else None
         for index, (source_message, sent_message) in enumerate(zip(messages, sent)):
@@ -211,16 +228,17 @@ class PostPublisher:
                 or getattr(source_message, "buttons", None)
             )
             if cleaned != original or has_buttons:
-                await self.client.edit_message(
-                    self.destination,
-                    sent_message,
-                    text=cleaned,
-                    formatting_entities=entities,
-                    link_preview=False,
-                    buttons=None,
-                )
-        ids = tuple(int(message.id) for message in sent)
-        self.state.save_telegram_delivery(item.id, ids)
+                try:
+                    await self.client.edit_message(
+                        self.destination,
+                        sent_message,
+                        text=cleaned,
+                        formatting_entities=entities,
+                        link_preview=False,
+                        buttons=None,
+                    )
+                except MessageNotModifiedError:
+                    pass
         return ids
 
     def _max_text_chunks(self, item: QueueItem, messages: list) -> list[str]:
@@ -279,6 +297,9 @@ class PostPublisher:
             raise ValueError("Публиковать можно только claimed-элемент очереди")
         try:
             messages = await self._messages(item)
+        except PreDeliveryPublishError:
+            self.state.release(item.id)
+            raise
         except Exception as exc:
             self.state.mark_error(item.id, "failed", str(exc))
             raise
@@ -286,6 +307,9 @@ class PostPublisher:
             item = await self.ai_captions.ensure_caption(item, messages)
         try:
             telegram_ids = await self._telegram_stage(item, messages)
+        except PreDeliveryPublishError:
+            self.state.release(item.id)
+            raise
         except Exception as exc:
             self.state.mark_error(
                 item.id,
