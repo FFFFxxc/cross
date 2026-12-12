@@ -35,6 +35,8 @@ def post_metrics(post: Any) -> PostMetrics:
 
 
 def caption_excerpt(post: Any, limit: int = 500) -> str:
+    from .selection import sanitize_message_text
+
     if limit <= 0:
         return ""
     for message in post.messages:
@@ -42,7 +44,8 @@ def caption_excerpt(post: Any, limit: int = 500) -> str:
             getattr(message, "raw_text", None)
             or getattr(message, "message", None)
             or ""
-        ).strip()
+        )
+        value, _ = sanitize_message_text(value, getattr(message, "entities", None))
         if value:
             compact = " ".join(value.split())
             if len(compact) <= limit:

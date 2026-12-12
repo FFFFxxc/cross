@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from telethon.errors import MessageNotModifiedError, PeerIdInvalidError
-from telethon.tl.types import MessageEntityBold, MessageEntityItalic
+from telethon.tl.types import MessageEntityBold, MessageEntityHashtag, MessageEntityItalic, MessageEntityTextUrl
 
 from tg_migrator.max_client import AmbiguousMaxSendError, MaxAttachment
 from tg_migrator.publisher import (
@@ -15,6 +15,7 @@ from tg_migrator.publisher import (
     telegram_entities_to_max_html,
 )
 from tg_migrator.state import MigrationState
+from tg_migrator.selection import ALLOWED_SOURCE_LINK_URL, sanitize_message_text
 
 
 class FakeTelegramClient:
@@ -75,6 +76,41 @@ def video_message(message_id=1):
 
 
 class PublisherFormattingTests(unittest.TestCase):
+    def test_chunk_keeps_hashtag_intact_when_there_is_no_nearby_whitespace(self):
+        chunks = _split_text("x" * 15 + "—#animeedit", [], limit=20)
+        self.assertEqual([text for text, _ in chunks], ["x" * 15 + "—", "#animeedit"])
+
+    def test_exact_existing_vpn_link_keeps_nested_bold_and_spaced_tags(self):
+        source = "🙂 Заголовок\n#anime #amv\nЛучший VPN"
+        offset = len(source[:-len("Лучший VPN")].encode("utf-16-le")) // 2
+        link = MessageEntityTextUrl(offset, len("Лучший VPN"), ALLOWED_SOURCE_LINK_URL)
+        bold = MessageEntityBold(offset, link.length)
+        text, entities = sanitize_message_text(source, [bold, link])
+        self.assertEqual(telegram_entities_to_max_html(text, entities),
+                         f'🙂 Заголовок\n#anime #amv\n\n<a href="{ALLOWED_SOURCE_LINK_URL}"><b>Лучший VPN</b></a>')
+        self.assertEqual(link.offset, offset)
+
+    def test_anime_tags_and_plain_vpn_are_separated_and_keep_utf16_offsets(self):
+        source = "❄️ Название\n\n#аниме #amv\nЛучший VPN\n\nАНИМЕ В ТГ"
+        tag = MessageEntityHashtag(len("❄️ Название\n\n".encode("utf-16-le")) // 2, len("#аниме"))
+        hidden = MessageEntityTextUrl(source.index("АНИМЕ В ТГ"), len("АНИМЕ В ТГ"), "https://t.me/other")
+        text, entities = sanitize_message_text(source, [tag, hidden], source="anime_edit_videoo")
+        self.assertEqual(text, "❄️ Название\n\n#аниме #amv\n\nЛучший VPN")
+        self.assertEqual(entities[0].offset, tag.offset)
+        self.assertEqual(entities[1].offset, len(text[:-len("Лучший VPN")].encode("utf-16-le")) // 2)
+        self.assertEqual(telegram_entities_to_max_html(text, entities),
+                         '❄️ Название\n\n#аниме #amv\n\n<a href="https://t.me/NosokVPNBot?start=partner_8235497168">Лучший VPN</a>')
+
+    def test_vpn_wording_never_accepts_foreign_url(self):
+        source = "🙂 Заголовок\n#anime Лучший VPN"
+        start = len(source[:-len("Лучший VPN")].encode("utf-16-le")) // 2
+        link = MessageEntityTextUrl(start, len("Лучший VPN"), "https://evil.example/")
+        self.assertEqual(sanitize_message_text(source, [link], source="anime_edit_videoo"), ("🙂 Заголовок\n#anime", []))
+        self.assertNotIn("<a ", telegram_entities_to_max_html(source, [link]))
+        text, entities = sanitize_message_text("#anime\nЛучший VPN", [], source="other")
+        self.assertEqual(entities, [])
+        self.assertNotIn("<a ", telegram_entities_to_max_html(text, entities))
+
     def test_converts_utf16_telegram_formatting_to_safe_max_html(self):
         text = "🙂 Жирный & курсив"
         bold = MessageEntityBold(offset=3, length=6)
@@ -96,6 +132,21 @@ class PublisherFormattingTests(unittest.TestCase):
 
 
 class PublisherTests(unittest.IsolatedAsyncioTestCase):
+    async def test_known_anime_edit_outputs_real_link_even_if_only_entities_change(self):
+        state = MigrationState(Path(":memory:"))
+        self.addCleanup(state.close)
+        state.enqueue("anime_edit_videoo", "message:1", (1,), "video", 1, datetime.now(timezone.utc))
+        message = video_message()
+        message.raw_text = message.message = "#anime #animeedit\n\nЛучший VPN"
+        message.entities = []
+        telegram = FakeTelegramClient({1: message})
+        max_client = FakeMaxClient()
+        publisher = PostPublisher(telegram, state, "channel", max_client,
+                                  default_signature=("НАШ ТГК", "https://t.me/channel"))
+        await publisher.publish(state.claim("video"))
+        self.assertEqual(telegram.edited[0][2]["formatting_entities"][0].url, ALLOWED_SOURCE_LINK_URL)
+        self.assertIn(f'#anime #animeedit\n\n<a href="{ALLOWED_SOURCE_LINK_URL}">Лучший VPN</a>', max_client.sends[0][0])
+
     async def test_ai_caption_is_added_only_when_source_caption_is_empty(self):
         with tempfile.TemporaryDirectory() as directory:
             state = MigrationState(Path(directory) / "state.sqlite3")

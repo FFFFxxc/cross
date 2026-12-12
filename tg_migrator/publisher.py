@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import re
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,7 +12,7 @@ from telethon.errors import MessageNotModifiedError, RPCError
 from telethon.helpers import add_surrogate, del_surrogate
 
 from .max_client import AmbiguousMaxSendError, MaxAttachment, MaxClient
-from .selection import sanitize_message_text
+from .selection import ALLOWED_SOURCE_LINK_URL, is_allowed_source_link, sanitize_message_text
 from .state import MigrationState, QueueItem
 
 
@@ -34,6 +35,7 @@ _ENTITY_TAGS = {
     "messageentitycode": ("<code>", "</code>"),
     "messageentitypre": ("<pre>", "</pre>"),
 }
+_HASHTAG_RE = re.compile(r"(?<!\w)#\w+")
 
 
 def telegram_entities_to_max_html(text: str, entities: list | tuple) -> str:
@@ -44,6 +46,8 @@ def telegram_entities_to_max_html(text: str, entities: list | tuple) -> str:
     normalized = []
     for entity in entities or ():
         tags = _ENTITY_TAGS.get(entity.__class__.__name__.lower())
+        if is_allowed_source_link(entity):
+            tags = (f'<a href="{html.escape(ALLOWED_SOURCE_LINK_URL, quote=True)}">', "</a>")
         start = int(getattr(entity, "offset", -1))
         length = int(getattr(entity, "length", 0))
         end = start + length
@@ -56,9 +60,9 @@ def telegram_entities_to_max_html(text: str, entities: list | tuple) -> str:
         openings.setdefault(item[0], []).append(item)
         closings.setdefault(item[1], []).append(item)
     for values in openings.values():
-        values.sort(key=lambda value: value[1], reverse=True)
+        values.sort(key=lambda value: (value[1], value[2].startswith("<a ")), reverse=True)
     for values in closings.values():
-        values.sort(key=lambda value: value[0], reverse=True)
+        values.sort(key=lambda value: (value[0], not value[2].startswith("<a ")), reverse=True)
 
     positions = sorted({0, len(surrogate), *openings, *closings})
     result: list[str] = []
@@ -81,7 +85,7 @@ def _signature_html(label: str, url: str) -> str:
     )
 
 
-def _message_text(message) -> tuple[str, list]:
+def _message_text(message, *, source: str) -> tuple[str, list]:
     text = (
         getattr(message, "raw_text", None)
         or getattr(message, "message", None)
@@ -90,6 +94,7 @@ def _message_text(message) -> tuple[str, list]:
     return sanitize_message_text(
         text,
         list(getattr(message, "entities", None) or []),
+        source=source,
     )
 
 
@@ -101,6 +106,7 @@ def _split_text(text: str, entities: list, limit: int = 2800) -> list[tuple[str,
     if not text:
         return [("", [])]
     chunks: list[tuple[str, list]] = []
+    hashtags = [match.span() for match in _HASHTAG_RE.finditer(text) if len(match[0]) <= limit]
     start = 0
     while start < len(text):
         end = min(start + limit, len(text))
@@ -109,6 +115,11 @@ def _split_text(text: str, entities: list, limit: int = 2800) -> list[tuple[str,
             natural = max(candidate.rfind("\n"), candidate.rfind(" "))
             if natural >= limit // 2:
                 end = start + natural + 1
+            # Keep a complete tag as plain text; MAX Bot API has no hashtag entity.
+            for tag_start, tag_end in hashtags:
+                if start < tag_start < end < tag_end:
+                    end = tag_start
+                    break
         start_u16 = _utf16_len(text[:start])
         end_u16 = _utf16_len(text[:end])
         adjusted = []
@@ -212,7 +223,7 @@ class PostPublisher:
         sent = list(forwarded) if isinstance(forwarded, (list, tuple)) else [forwarded]
         ids = tuple(int(message.id) for message in sent)
         self.state.save_telegram_delivery(item.id, ids)
-        source_has_text = any(_message_text(message)[0].strip() for message in messages)
+        source_has_text = any(_message_text(message, source=item.source)[0].strip() for message in messages)
         ai_caption = item.ai_caption if not source_has_text else None
         for index, (source_message, sent_message) in enumerate(zip(messages, sent)):
             original = (
@@ -220,14 +231,14 @@ class PostPublisher:
                 or getattr(source_message, "message", None)
                 or ""
             )
-            cleaned, entities = _message_text(source_message)
+            cleaned, entities = _message_text(source_message, source=item.source)
             if ai_caption and index == 0:
                 cleaned, entities = ai_caption, []
             has_buttons = bool(
                 getattr(source_message, "reply_markup", None)
                 or getattr(source_message, "buttons", None)
             )
-            if cleaned != original or has_buttons:
+            if cleaned != original or entities != list(getattr(source_message, "entities", None) or []) or has_buttons:
                 try:
                     await self.client.edit_message(
                         self.destination,
@@ -245,7 +256,7 @@ class PostPublisher:
         cleaned_text = ""
         entities: list = []
         for message in messages:
-            cleaned_text, entities = _message_text(message)
+            cleaned_text, entities = _message_text(message, source=item.source)
             if cleaned_text:
                 break
         if not cleaned_text and item.ai_caption:

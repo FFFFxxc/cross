@@ -9,6 +9,8 @@ import re
 from typing import Any, AsyncIterator
 from zoneinfo import ZoneInfo
 
+from telethon.tl.types import MessageEntityTextUrl
+
 from .post_metadata import post_metrics
 
 
@@ -42,8 +44,47 @@ _EXTERNAL_PROMO_RE = re.compile(
     r")"
 )
 
-# Свою рекламную вставку сохраняем вместе со скрытой Telegram-ссылкой.
-_ALLOWED_LINK_ANCHOR_RE = re.compile(r"(?i)\bлучший\s+vpn\b")
+ALLOWED_SOURCE_LINK_URL = "https://t.me/NosokVPNBot?start=partner_8235497168"
+VPN_FOOTER_SOURCE = "anime_edit_videoo"
+_VPN_LABEL = r"(?:лучший|лучше)[ \t]+(?:vpn|впн)"
+_TAGGED_VPN_FOOTER_RE = re.compile(
+    rf"(?im)^[ \t]*#\w+(?:[ \t\n]+#\w+)*(?P<gap>[ \t\n]+)(?P<label>{_VPN_LABEL})[ \t]*$"
+)
+_YOUTUBE_FOOTER_RE = re.compile(
+    r"(?im)(?<!\w)(?:мы[ \t]+в[ \t]+(?:youtube|ютуб)|move[ \t]+youtube)"
+    r"(?:[ \t]*[:：|–—-][^\n]*|[ \t]+(?:https?://|www\.|youtu\.be/|youtube\.com/)[^\n]*|[ \t]*$)"
+)
+_YOUTUBE_FOOTER_CONTINUATION_RE = re.compile(
+    r"(?i)^[\W_]*(?:(?:наш\s+)?(?:youtube|ютуб)[\W_]*|"
+    r"(?:https?://)?(?:www\.)?(?:youtu\.be|youtube\.com)/\S+[\W_]*|"
+    r"(?:@\w+[\W_]*)?(?:max[\W_]*)?(?:https?://)?max\.ru/\S+[\W_]*|@\w+[\W_]*)$"
+)
+
+
+def is_allowed_source_link(entity: Any) -> bool:
+    return isinstance(entity, MessageEntityTextUrl) and entity.url == ALLOWED_SOURCE_LINK_URL
+
+
+def _youtube_footer_spans(text: str) -> list[tuple[int, int]]:
+    spans = []
+    for match in _YOUTUBE_FOOTER_RE.finditer(text):
+        start, end = match.span()
+        previous_newline = text.rfind("\n", 0, start) + 1
+        if not any(c.isalnum() or c == "#" for c in text[previous_newline:start]):
+            start = previous_newline
+        else:
+            while start > previous_newline and text[start - 1] in " \t":
+                start -= 1
+        while end < len(text) and text[end] == "\n":
+            line_end = text.find("\n", end + 1)
+            line_end = len(text) if line_end < 0 else line_end
+            if not _YOUTUBE_FOOTER_CONTINUATION_RE.fullmatch(text[end + 1:line_end]):
+                break
+            end = line_end
+        if start == previous_newline and end < len(text) and text[end] == "\n":
+            end += 1
+        spans.append((start, end))
+    return spans
 
 
 @dataclass(frozen=True)
@@ -154,10 +195,16 @@ def _entity_removes_line(entity: Any) -> bool:
 
 
 def _removal_spans(text: str, entities: list[Any] | None) -> list[tuple[int, int]]:
-    spans: list[tuple[int, int]] = []
+    footer_spans = _youtube_footer_spans(text)
+    vpn_labels = {match.span("label") for match in _TAGGED_VPN_FOOTER_RE.finditer(text)}
+    spans = list(footer_spans)
+
+    def in_youtube_footer(start: int, end: int) -> bool:
+        return any(left <= start and end <= right for left, right in footer_spans)
 
     for match in [*_VISIBLE_LINK_RE.finditer(text), *_MENTION_RE.finditer(text)]:
-        spans.append(_line_span(text, *match.span()))
+        if not in_youtube_footer(*match.span()):
+            spans.append(_line_span(text, *match.span()))
 
     for entity in entities or ():
         if not _entity_removes_line(entity):
@@ -167,16 +214,21 @@ def _removal_spans(text: str, entities: list[Any] | None) -> list[tuple[int, int
         start = _index_from_utf16(text, start_u16)
         end = _index_from_utf16(text, end_u16)
 
-        # "ЛУЧШИЙ VPN" — наша разрешённая рекламная ссылка.
-        # Не удаляем ни текст, ни встроенный URL entity.
-        visible_text = text[start:end]
-        if _ALLOWED_LINK_ANCHOR_RE.search(visible_text):
+        if is_allowed_source_link(entity) or in_youtube_footer(start, end):
+            continue
+        if (start, end) in vpn_labels:
+            # A foreign link does not get to keep the VPN label or erase preceding tags.
+            while start > 0 and text[start - 1] in " \t":
+                start -= 1
+            spans.append((start, end))
             continue
 
         spans.append(_line_span(text, start, end))
 
     for match in _PROMO_RE.finditer(text):
         start, end = match.span()
+        if in_youtube_footer(start, end):
+            continue
         line_start = text.rfind("\n", 0, start) + 1
         line_end = text.find("\n", end)
         if line_end == -1:
@@ -215,11 +267,38 @@ def _removal_spans(text: str, entities: list[Any] | None) -> list[tuple[int, int
     return merged
 
 
-def sanitize_message_text(text: str, entities: list[Any] | None) -> tuple[str, list[Any]]:
+def _normalize_vpn_footer(text: str, entities: list[Any], source: str | None) -> tuple[str, list[Any]]:
+    for match in reversed(list(_TAGGED_VPN_FOOTER_RE.finditer(text))):
+        gap_start, gap_end = match.span("gap")
+        label_start = _utf16_len(text[:gap_end])
+        label_size = _utf16_len(match["label"])
+        linked = any(is_allowed_source_link(entity) and entity.offset == label_start
+                     and entity.length == label_size for entity in entities)
+        if not linked:
+            if (source or "").lstrip("@").casefold() != VPN_FOOTER_SOURCE:
+                continue
+            entities.append(MessageEntityTextUrl(label_start, label_size, ALLOWED_SOURCE_LINK_URL))
+        if match["gap"] == "\n\n":
+            continue
+        before = _utf16_len(text[:gap_start])
+
+        def shifted(offset):
+            if offset >= label_start:
+                return offset + before + 2 - label_start
+            return min(offset, before)
+
+        for entity in entities:
+            start = entity.offset
+            end = start + entity.length
+            entity.offset = shifted(start)
+            entity.length = shifted(end) - entity.offset
+        text = text[:gap_start] + "\n\n" + text[gap_end:]
+    return text, sorted((entity for entity in entities if entity.length > 0), key=lambda entity: entity.offset)
+
+
+def sanitize_message_text(text: str, entities: list[Any] | None, *, source: str | None = None) -> tuple[str, list[Any]]:
     """Remove foreign promotion while preserving Telegram entity offsets."""
     spans = _removal_spans(text, entities)
-    if not spans:
-        return text, [copy(entity) for entity in entities or []]
 
     cleaned = text
     for start, end in reversed(spans):
@@ -244,7 +323,7 @@ def sanitize_message_text(text: str, entities: list[Any] | None) -> tuple[str, l
         clone = copy(entity)
         clone.offset = original_start - removed_before
         adjusted.append(clone)
-    return cleaned, adjusted
+    return _normalize_vpn_footer(cleaned, adjusted, source)
 
 
 def _key(message: Any) -> str:

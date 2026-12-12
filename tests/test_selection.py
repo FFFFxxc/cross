@@ -131,6 +131,17 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cleaned, "Обычный текст")
         self.assertEqual(entities, [])
 
+    def test_queue_and_publication_remove_inline_youtube_footer_without_eating_tags(self):
+        text = '#аниме #анимемемы #мемы #юмор Мы в ютуб: | 🤩 ЮТУБ | 🤣 @an1mehub max: max.ru/an1mehub'
+        tag = SimpleNamespace(offset=0, length=6)
+        link = SimpleNamespace(offset=len(text[:text.index('ЮТУБ')].encode('utf-16-le')) // 2, length=4, url='https://youtube.com/example')
+        cleaned, entities = sanitize_message_text(text, [tag, link])
+        self.assertEqual(cleaned, '#аниме #анимемемы #мемы #юмор')
+        self.assertEqual(entities, [tag])
+        self.assertEqual(caption_excerpt(Post('message:1', (message(1, 1, text=text),))), cleaned)
+        self.assertEqual(sanitize_message_text('Кадры\nMove YouTube: youtu.be/abcdef\nХороший трек', [])[0], 'Кадры\nХороший трек')
+        self.assertEqual(sanitize_message_text('Мы в ютубе посмотрели ролик', [])[0], 'Мы в ютубе посмотрели ролик')
+
     def test_sanitizer_removes_hidden_link_and_username_lines(self):
         text = "Жирный текст\nНАЖМИ СЮДА\nАвтор: @foreign_channel"
         prefix = "Жирный текст\n"
