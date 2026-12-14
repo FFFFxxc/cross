@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from PIL import Image
@@ -57,6 +57,24 @@ class FakeAiClient:
 
 
 class AiCaptionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_temporary_telegram_disconnect_retries_read_not_generation(self):
+        state = MigrationState(Path(":memory:"))
+        self.addCleanup(state.close)
+        state.set_setting("ai_enabled", "true")
+        self.set_profile(state, 1, "vision")
+        item = state.enqueue("source", "message:1", (1,), "image", 1, datetime.now(timezone.utc))
+        state.update_post_metadata(item.id, preview_mime="image/webp", preview_data=b"preview")
+        telegram = FakeTelegram()
+        telegram.get_messages = AsyncMock(side_effect=[ConnectionError(), [telegram.message]])
+        ai = FakeAiClient()
+        service = AiCaptionService(telegram, state, "secret", client=ai)
+        with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+            result = await service.ensure_caption(state.queue_item(item.id))
+        self.assertEqual(result.ai_caption_status, "generated")
+        self.assertEqual(telegram.get_messages.await_count, 2)
+        self.assertEqual(len(ai.calls), 1)
+        sleep.assert_awaited_once_with(1)
+
     def set_profile(self, state, index, *models):
         prefix = f"ai_provider_{index}_"
         state.set_setting(prefix + "base_url", f"https://router{index}.example/v1")

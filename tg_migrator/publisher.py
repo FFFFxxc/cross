@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import html
 import re
 from copy import copy
@@ -14,6 +15,15 @@ from telethon.helpers import add_surrogate, del_surrogate
 from .max_client import AmbiguousMaxSendError, MaxAttachment, MaxClient
 from .selection import ALLOWED_SOURCE_LINK_URL, is_allowed_source_link, sanitize_message_text
 from .state import MigrationState, QueueItem
+from .telegram_reads import read_messages
+
+
+class MissingSourceError(RuntimeError):
+    """Source incomplete, with no previous delivery to either destination."""
+
+    def __init__(self, item_id: str):
+        super().__init__("Часть исходной Telegram-публикации больше недоступна")
+        self.item_id = item_id
 
 
 class PreDeliveryPublishError(RuntimeError):
@@ -191,19 +201,17 @@ class PostPublisher:
 
     async def _messages(self, item: QueueItem) -> list:
         try:
-            values = await self.client.get_messages(
-                item.source,
-                ids=list(item.message_ids),
-            )
-        except (ConnectionError, TimeoutError, OSError, RPCError) as exc:
+            messages = await read_messages(self.client, item)
+        except (OSError, asyncio.IncompleteReadError, RPCError) as exc:
             raise PreDeliveryPublishError(
                 f"{exc.__class__.__name__}: {exc}"
             ) from exc
-        messages = list(values) if isinstance(values, (list, tuple)) else [values]
         by_id = {message.id: message for message in messages if message is not None}
         ordered = [by_id[value] for value in item.message_ids if value in by_id]
         if len(ordered) != len(item.message_ids):
-            raise RuntimeError("Часть исходной Telegram-публикации больше недоступна")
+            if item.telegram_message_ids or item.max_mid:
+                raise RuntimeError("Исходник недоступен после частичной публикации")
+            raise MissingSourceError(item.id)
         return ordered
 
     async def _telegram_stage(self, item: QueueItem, messages: list) -> tuple[int, ...]:

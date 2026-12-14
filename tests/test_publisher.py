@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from telethon.errors import MessageNotModifiedError, PeerIdInvalidError
 from telethon.tl.types import MessageEntityBold, MessageEntityHashtag, MessageEntityItalic, MessageEntityTextUrl
@@ -440,8 +441,9 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
                 FakeMaxClient(),
                 default_signature=("НАШ ТГК", "https://t.me/webm4ik"),
             )
-            with self.assertRaises(PreDeliveryPublishError):
+            with self.assertRaises(PreDeliveryPublishError), patch("asyncio.sleep", new_callable=AsyncMock) as wait:
                 await pub_get_fail.publish(claimed_second)
+            self.assertEqual(wait.await_count, 4)
             self.assertEqual(state.queue_item(second.id).status, "pending")
             state.close()
 

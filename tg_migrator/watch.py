@@ -58,24 +58,27 @@ _TRANSIENT_CONNECTION_ERRORS = (
 
 async def maintain_connection(client, sleep=asyncio.sleep) -> None:
     """Keep the listener alive across temporary Telegram/network failures."""
-    retry_delay = 15
     while True:
         try:
             await client.run_until_disconnected()
-            retry_delay = 15
         except _TRANSIENT_CONNECTION_ERRORS:
             pass
 
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
-        await sleep(retry_delay)
-        try:
-            await client.connect()
-            retry_delay = 15
-        except _TRANSIENT_CONNECTION_ERRORS:
-            retry_delay = min(retry_delay * 2, 300)
+        retry_delay = 1
+        while True:
+            await sleep(retry_delay)
+            try:
+                await client.disconnect()
+                # Telethon 1.44 reuses the sender across connect() calls. A
+                # lost pong survives disconnect and forces another disconnect
+                # on every 60s keepalive. Only clear it on a stopped transport.
+                sender = getattr(client, "_sender", None)
+                if getattr(sender, "_ping", None) is not None:
+                    sender._ping = None
+                await client.connect()
+                break
+            except _TRANSIENT_CONNECTION_ERRORS:
+                retry_delay = min(retry_delay * 2, 60)
 
 
 _DISCONNECT_ERROR_MESSAGE = (

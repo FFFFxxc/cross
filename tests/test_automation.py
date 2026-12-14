@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 from tg_migrator.automation import AutomationController, DEFAULT_SLOTS
 from tg_migrator.config import AutomationConfig
 from tg_migrator.previews import Preview
+from tg_migrator.publisher import MissingSourceError, PostPublisher
 from tg_migrator.state import MigrationState, Slot
 
 
@@ -155,6 +156,49 @@ class FakePublisher:
 
 
 class AutomationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disconnected_tick_does_not_spend_slot(self):
+        controller, publisher = await self.controller()
+        self.state.enqueue("animeworldmem", "message:1", (1,), "video", 1, datetime.now(timezone.utc))
+        now = datetime(2026, 8, 14, 14, 0, tzinfo=controller.timezone)
+        controller.client.is_connected = lambda: False
+        self.assertFalse(await controller.run_due(now))
+        controller.client.is_connected = lambda: True
+        self.assertTrue(await controller.run_due(now))
+        self.assertEqual(len(publisher.calls), 1)
+
+    async def test_missing_album_replaced_once_with_same_slot_filters(self):
+        controller, _ = await self.controller()
+        self.state.set_slot(Slot("14:00", "video", "animeworldmem"))
+        now = datetime(2026, 8, 14, 14, 0, tzinfo=controller.timezone)
+        created = datetime.now(timezone.utc)
+        missing = self.state.enqueue("animeworldmem", "album:1", (1, 2), "video", 100, created)
+        valid = self.state.enqueue("animeworldmem", "message:3", (3,), "video", 10, created)
+        controller._refresh_pending_scores = AsyncMock()
+        controller.client.posts = {"animeworldmem": [message(1), message(3)]}
+        pub = PostPublisher(controller.client, self.state, "dest", None, default_signature=("a", "b"))
+        pub._telegram_stage = AsyncMock(return_value=(123,))
+        pub._max_stage = AsyncMock(return_value="mid")
+        controller.publisher = pub
+        self.assertTrue(await controller.run_due(now))
+        self.assertFalse(await controller.run_due(now))
+        self.assertEqual(self.state.queue_item(missing.id).status, "failed")
+        self.assertEqual(self.state.queue_item(valid.id).status, "published")
+        pub._telegram_stage.assert_awaited_once()
+        pub._max_stage.assert_awaited_once()
+        self.assertEqual(self.state.recent_actions(2)[1].queue_item_id, missing.id)
+
+    async def test_replacement_is_bounded_and_never_replays_other_errors(self):
+        controller, _ = await self.controller()
+        now = datetime(2026, 8, 14, 14, 0, tzinfo=controller.timezone)
+        controller.publish_next = AsyncMock(side_effect=MissingSourceError("gone"))
+        with self.assertRaises(MissingSourceError):
+            await controller.run_due(now)
+        self.assertEqual(controller.publish_next.await_count, 3)
+        controller.publish_next = AsyncMock(side_effect=RuntimeError("ambiguous"))
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            await controller.run_due(now + timedelta(days=1))
+        controller.publish_next.assert_awaited_once()
+
     async def asyncSetUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.state = MigrationState(Path(self.directory.name) / "state.sqlite3")

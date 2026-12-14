@@ -237,7 +237,9 @@ class MaxClient:
             "format": "html",
         }
         last_error: MaxApiError | None = None
-        for delay in (0, 1, 2, 4, 8):
+        # Large videos can still be processing after the original 15s window.
+        # Repeat only explicit rejections, with the same uploaded token.
+        for delay in (0, 1, 2, 4, 8, 15, 20, 20, 20):
             if delay:
                 await self._sleep(delay)
             try:
@@ -263,7 +265,13 @@ class MaxClient:
                     response.status_code,
                     data.get("code"),
                 )
-                if last_error.code == "attachment.not.ready":
+                video_pending = (
+                    last_error.code == "errors.process.attachment.video.not.processed"
+                    or str(last_error).strip() == "Key: errors.process.attachment.video.not.processed"
+                )
+                if last_error.code == "attachment.not.ready" or (
+                    video_pending and any(a.type == "video" for a in attachments)
+                ):
                     continue
                 if (
                     str(last_error).strip().lower() == "chat not found"

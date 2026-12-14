@@ -21,6 +21,7 @@ from PIL import Image
 from .previews import capture_preview
 from .selection import sanitize_message_text
 from .state import MigrationState, QueueItem
+from .telegram_reads import read_messages
 
 
 DEFAULT_AI_PROMPT = (
@@ -487,13 +488,6 @@ class AiCaptionService:
             "",
         )
 
-    async def _messages(self, item: QueueItem):
-        values = await self.telegram_client.get_messages(
-            item.source,
-            ids=list(item.message_ids),
-        )
-        return list(values) if isinstance(values, (list, tuple)) else [values]
-
     async def ensure_caption(
         self,
         item: QueueItem,
@@ -516,7 +510,10 @@ class AiCaptionService:
                 return self.state.queue_item(item.id) or item
             item = claimed
         try:
-            loaded_messages = list(messages) if messages is not None else await self._messages(item)
+            loaded_messages = (
+                list(messages) if messages is not None
+                else await read_messages(self.telegram_client, item)
+            )
             loaded_messages = [message for message in loaded_messages if message is not None]
             if cleaned_source_text(loaded_messages):
                 self.state.mark_ai_caption_not_needed(item.id)
@@ -587,6 +584,8 @@ class AiCaptionService:
         return self.state.queue_item(item.id) or item
 
     async def run_once(self) -> bool:
+        if hasattr(self.telegram_client, "is_connected") and not self.telegram_client.is_connected():
+            return False
         if not self.enabled() or not self._ordered_available_providers():
             return False
         item = self.state.claim_ai_caption_item(

@@ -13,6 +13,7 @@ from telethon.tl.functions.messages import ImportChatInviteRequest
 from .config import AutomationConfig, normalize_peer
 from .post_metadata import caption_excerpt, post_metrics
 from .previews import capture_preview
+from .publisher import MissingSourceError
 from .selection import (
     MOSCOW,
     latest_posts,
@@ -876,9 +877,24 @@ class AutomationController:
             return False
         slot = max(due, key=lambda value: value.time)
         run_time = slot.time
+        # Do not consume the slot during a known disconnect. The next tick
+        # will try again, without ever replaying a claimed delivery.
+        if hasattr(self.client, "is_connected") and not self.client.is_connected():
+            return False
         if not self.state.claim_slot(current.date(), run_time):
             return False
-        item = await self.publish_next(slot.kind, slot.source)
+        for attempt in range(3):
+            try:
+                item = await self.publish_next(slot.kind, slot.source)
+                break
+            except MissingSourceError as exc:
+                self.state.record_event(
+                    "schedule_source_missing",
+                    queue_item_id=exc.item_id,
+                    result={"slot": run_time, "kind": slot.kind, "source": slot.source},
+                )
+                if attempt == 2:
+                    raise
         if item is None:
             self.state.record_event(
                 "schedule_empty",
@@ -910,7 +926,7 @@ class AutomationController:
                 raise
             except Exception as exc:
                 self._record_error_once("scheduler_last_error", "schedule_error", exc)
-                await self.notify(f"Ошибка расписания, повторяю: {exc}")
+                await self.notify(f"Ошибка публикации по расписанию: {exc}")
             await sleep(20)
 
     async def refill_loop(self) -> None:

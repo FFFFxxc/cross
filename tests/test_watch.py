@@ -1,9 +1,11 @@
 import asyncio
 import unittest
+from collections import defaultdict
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from telethon.errors.common import InvalidBufferError
+from telethon.network.mtprotosender import MTProtoSender
 
 from tg_migrator.config import AutomationConfig, Targets
 from tg_migrator.watch import maintain_connection, run_watcher, worker_heartbeat_loop
@@ -41,6 +43,23 @@ class IncompleteReadClient(FakeClient):
 
 
 class ConnectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_lost_pong_does_not_close_reconnected_transport(self):
+        client = FakeClient()
+        sender = MTProtoSender(None, loggers=defaultdict(Mock))
+        client._sender = sender
+        sender.send = Mock()
+        sender._start_reconnect = Mock()
+        sender._keepalive_ping(11)
+        client.connect = AsyncMock(side_effect=[ConnectionError(), None])
+        sleep = AsyncMock()
+        with self.assertRaises(StopSignal):
+            await maintain_connection(client, sleep=sleep)
+        sender._keepalive_ping(22)
+        sender._start_reconnect.assert_not_called()
+        self.assertEqual(sender._ping, 22)
+        self.assertEqual(client.connect.await_count, 2)
+        self.assertEqual([call.args[0] for call in sleep.await_args_list], [1, 2])
+
     async def test_worker_heartbeat_is_written_before_each_wait(self):
         state = SimpleNamespace(touch_worker_heartbeat=Mock())
         waits = []

@@ -33,6 +33,7 @@ export function activityLabel(kind: string) {
     ai_test: "AI · проверка модели",
     schedule_published: "Расписание · опубликовано",
     schedule_empty: "Расписание · нет подходящего поста",
+    schedule_source_missing: "Расписание · недоступный исходник пропущен",
     schedule_error: "Расписание · ошибка публикации",
     refill_error: "Воркер · ошибка пополнения",
     publish_now: "Очередь · ручная публикация",

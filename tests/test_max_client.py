@@ -7,12 +7,53 @@ import httpx
 from tg_migrator.max_client import (
     AmbiguousMaxSendError,
     MaxAttachment,
+    MaxApiError,
     MaxClient,
     MaxConfig,
 )
 
 
 class MaxClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_video_processing_key_retries_same_token_beyond_15_seconds(self):
+        sent = []
+        waits = []
+
+        async def handler(request):
+            sent.append(request.content)
+            if len(sent) <= 5:
+                return httpx.Response(400, json={
+                    "message": "Key: errors.process.attachment.video.not.processed",
+                })
+            return httpx.Response(200, json={"message": {"body": {"mid": "ready"}}})
+
+        async def wait(seconds):
+            waits.append(seconds)
+
+        client = MaxClient(MaxConfig("token", "-1"), transport=httpx.MockTransport(handler), sleep=wait)
+        self.addAsyncCleanup(client.aclose)
+        mid = await client.send("caption", [MaxAttachment("video", {"token": "v"})])
+        self.assertEqual(mid, "ready")
+        self.assertEqual(len(set(sent)), 1)
+        self.assertEqual(sum(waits), 30)
+
+    async def test_max_retries_only_explicit_processing_rejections_and_stops(self):
+        for code, count in (("errors.process.attachment.video.not.processed", 9),
+                            ("errors.process.attachment.video.invalid", 1)):
+            sent = []
+
+            async def handler(request):
+                sent.append(request.content)
+                return httpx.Response(200, json={"success": False, "code": code})
+
+            async def wait(seconds):
+                pass
+
+            client = MaxClient(MaxConfig("token", "-1"), transport=httpx.MockTransport(handler), sleep=wait)
+            self.addAsyncCleanup(client.aclose)
+            with self.assertRaises(MaxApiError):
+                await client.send("caption", [MaxAttachment("video", {"token": "v"})])
+            self.assertEqual(len(sent), count)
+
     async def test_reports_bot_identity_without_exposing_token(self):
         async def handler(request):
             self.assertEqual(request.url.path, "/me")
