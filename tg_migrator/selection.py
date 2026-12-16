@@ -323,6 +323,12 @@ def sanitize_message_text(text: str, entities: list[Any] | None, *, source: str 
         clone = copy(entity)
         clone.offset = original_start - removed_before
         adjusted.append(clone)
+    # The legacy an1mehub footer can survive after its linked lines are removed.
+    tags = re.fullmatch(r"(?i)(\s*#\w+(?:\s+#\w+)*)\s+тут\s+интереснее:\s*", cleaned)
+    if tags:
+        cleaned = tags[1]
+        end = _utf16_len(cleaned)
+        adjusted = [e for e in adjusted if e.offset + e.length <= end]
     return _normalize_vpn_footer(cleaned, adjusted, source)
 
 

@@ -46,6 +46,12 @@ test("public queue controls and safe settings work on desktop and mobile", async
     queueRequests.push(route.request().url());
     return route.fulfill({ json: { items: [queueItem], total: 1, nextCursor: null } });
   });
+  await page.route("**/api/ai/settings", (route) => route.fulfill({
+    json: { settings: {
+      enabled: true, prompt: "Подпись", maxChars: 140, autoDelaySeconds: 90, intervalSeconds: 20,
+      providers: [1, 2].map(index => ({ index, baseUrl: "", model: "", hasKey: false })),
+    } },
+  }));
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() === "GET") {
       return route.fulfill({
@@ -71,7 +77,7 @@ test("public queue controls and safe settings work on desktop and mobile", async
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByLabel("Пароль")).toHaveCount(0);
   await expect(
-    page.getByRole("article").filter({ hasText: "Render-воркер" }).getByText("Работает"),
+    page.getByRole("article").filter({ hasText: "Сервис публикаций" }).getByText("Работает"),
   ).toBeVisible();
 
   await page.getByRole("link", { name: "Очередь", exact: true }).click();
@@ -84,6 +90,7 @@ test("public queue controls and safe settings work on desktop and mobile", async
   await expect.poll(() => queueRequests.some((url) => url.includes("sort=views") && url.includes("media=video"))).toBe(true);
 
   await page.getByRole("link", { name: "Настройки" }).click();
+  await expect(page.getByText(/Для anime_edit_videoo генерация отключена/)).toBeVisible();
   await page.getByLabel("Минимум реакций").fill("150");
   await page.getByRole("button", { name: "Сохранить настройки" }).click();
   await expect(page.getByText("Настройки сохранены.")).toBeVisible();

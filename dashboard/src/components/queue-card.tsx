@@ -11,6 +11,7 @@ export type DashboardQueueItem = {
   postKey: string;
   messageIds: number[];
   mediaKind: string;
+  contentCategory?: string;
   score: number;
   publishedAt: string;
   status: string;
@@ -36,7 +37,9 @@ function metric(value: number, known: boolean) {
 }
 
 function pollAction(id: string, onChanged: () => void) {
+  let attempts = 0;
   const tick = async () => {
+    if (++attempts > 60) { onChanged(); return; }
     try {
       const result = await api<{ action: { status: string } }>(`/api/actions/${id}`);
       if (result.action.status === "completed" || result.action.status === "failed") {
@@ -81,9 +84,35 @@ export function QueueCard({ item, onChanged }: { item: DashboardQueueItem; onCha
     onChanged();
   }
 
-  const title = item.captionExcerpt || item.aiCaption || "Публикация без подписи";
+  const editable = ["candidate", "pending"].includes(item.status);
+  const blocked = item.source.trim().replace(/^@+/, "").toLowerCase() === "anime_edit_videoo";
+  const sourceText = item.captionExcerpt.trim();
+  const tagsOnly = item.mediaKind === "image" && item.contentCategory !== "news"
+    && /^#[\p{L}\p{N}_]+(?:\s+#[\p{L}\p{N}_]+)*$/u.test(sourceText);
+  const hasOriginal = Boolean(sourceText) && !tagsOnly;
+  const generating = ["manual", "processing"].includes(item.aiCaptionStatus);
+  const caption = (blocked || hasOriginal) && item.status !== "published" ? null : item.aiCaption;
+  const title = [caption, sourceText].filter(Boolean).join("\n\n") || "Публикация без подписи";
+  const media = item.mediaKind === "video" ? "Видео" : item.mediaKind === "image" ? "Картинка" : "Пост";
+  const statuses: Record<string, string> = {
+    pending: "В очереди", candidate: "Кандидат", processing: "Публикуется",
+    failed: "Ошибка", ambiguous: "Нужна проверка", published: "Опубликовано",
+    skipped: "Пропущено", expired: "Устарело",
+  };
+  function captionNote() {
+    if (caption) return item.aiCaptionProvider;
+    if (!editable) return null;
+    if (blocked) return "Для этого источника AI отключён";
+    if (hasOriginal) return "Сохранён текст автора";
+    if (generating) return item.aiCaptionStatus === "manual" ? "Подпись в очереди" : "Нейросеть готовит подпись…";
+    if (item.aiCaptionStatus === "dismissed") return "AI-подпись убрана";
+    if (!item.hasPreview) return "Для генерации нужно превью";
+    if (tagsOnly) return "В исходнике только хештеги";
+    return null;
+  }
+  const note = captionNote();
   return (
-    <article className="queue-card">
+    <article className="queue-card" aria-label={item.source + ": " + title}>
       <div className="preview">
         {item.hasPreview ? (
           <Image
@@ -94,22 +123,18 @@ export function QueueCard({ item, onChanged }: { item: DashboardQueueItem; onCha
             unoptimized
           />
         ) : (
-          <span>{item.mediaKind === "video" ? "Видео" : item.mediaKind === "image" ? "Изображение" : "Пост"}</span>
+          <span>Нет превью</span>
         )}
       </div>
       <div className="queue-body">
         <div className="badges">
-          <span>{item.mediaKind}</span><span>{item.status}</span>
+          <span>{media}</span><span>{statuses[item.status] || item.status}</span>
+          {caption && <span className="ai-label">AI-подпись</span>}
         </div>
         <h2>{title}</h2>
         <p className="source">{item.source}</p>
-        {item.aiCaption ? (
-          <div className="ai-caption"><strong>AI-подпись</strong><p>{item.aiCaption}</p><small>{item.aiCaptionProvider}</small></div>
-        ) : item.aiCaptionStatus === "processing" ? (
-          <p className="ai-caption-status">Нейросеть готовит подпись…</p>
-        ) : item.aiCaptionError ? (
-          <p className="error">AI: {item.aiCaptionError}</p>
-        ) : null}
+        {note && <p className="ai-caption-status" role="status">{note}</p>}
+        {!blocked && item.aiCaptionError && <p className="error">AI: {item.aiCaptionError}</p>}
         <dl className="metrics">
           <div><dt>Просмотры</dt><dd>{metric(item.viewsCount, item.metricsKnown)}</dd></div>
           <div><dt>Реакции</dt><dd>{metric(item.reactionsCount, item.metricsKnown)}</dd></div>
@@ -118,18 +143,20 @@ export function QueueCard({ item, onChanged }: { item: DashboardQueueItem; onCha
         <p className="date">{new Date(item.publishedAt).toLocaleString("ru-RU")}</p>
         {item.error ? <p className="error">{item.error}</p> : null}
         <div className="actions">
-          {item.status === "pending" || item.status === "candidate" ? (
+          {editable ? (
             <>
-              <ActionButton label="Опубликовать" pendingLabel="Ожидает бота" className="primary" onAction={publish} />
-              <ActionButton label="Пропустить" pendingLabel="Пропускаю…" onAction={skip} />
-              <ActionButton label={item.aiCaption ? "Сгенерировать заново" : "Сгенерировать подпись"} pendingLabel="Ставлю в очередь…" onAction={regenerateCaption} />
-              {item.aiCaption ? (
+              <ActionButton label="Опубликовать" pendingLabel="Ожидает бота" className="primary" waitForWorker onAction={publish} />
+              <ActionButton label="Пропустить" pendingLabel="Пропускаю…" confirmText="Пропустить пост? Он больше не выйдет по расписанию." onAction={skip} />
+              {!blocked && !hasOriginal && item.hasPreview && !generating && (
+                <ActionButton label={caption ? "Сгенерировать заново" : "Сгенерировать подпись"} pendingLabel="Ставлю в очередь…" onAction={regenerateCaption} />
+              )}
+              {caption ? (
                 <ActionButton label="Убрать AI-подпись" pendingLabel="Убираю…" onAction={removeCaption} />
               ) : null}
             </>
           ) : null}
           {item.status === "failed" || item.status === "ambiguous" ? (
-            <ActionButton label="Повторить" pendingLabel="Ожидает бота" onAction={retry} />
+            <ActionButton label="Повторить" pendingLabel="Ожидает бота" waitForWorker onAction={retry} />
           ) : null}
         </div>
       </div>

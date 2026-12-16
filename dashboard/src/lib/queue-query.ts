@@ -72,7 +72,7 @@ export function buildQueueQuery(filters: QueueFilters): {
   const offsetParam = `$${values.length}`;
   return {
     sql: `
-      SELECT id, source, post_key, message_ids, media_kind, score,
+      SELECT id, source, post_key, message_ids, media_kind, content_category, score,
              published_at, status, caption_excerpt, views_count,
              reactions_count, forwards_count, metrics_known, preview_mime, error,
              ai_caption, ai_caption_status, ai_caption_provider, ai_caption_error,

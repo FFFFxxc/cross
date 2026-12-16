@@ -13,7 +13,8 @@ from telethon.errors import MessageNotModifiedError, RPCError
 from telethon.helpers import add_surrogate, del_surrogate
 
 from .max_client import AmbiguousMaxSendError, MaxAttachment, MaxClient
-from .selection import ALLOWED_SOURCE_LINK_URL, is_allowed_source_link, sanitize_message_text
+from .selection import ALLOWED_SOURCE_LINK_URL, is_allowed_source_link
+from .caption_policy import publication_texts
 from .state import MigrationState, QueueItem
 from .telegram_reads import read_messages
 
@@ -92,19 +93,6 @@ def _signature_html(label: str, url: str) -> str:
     return (
         f'<a href="{html.escape(url, quote=True)}">'
         f"{html.escape(label, quote=False)}</a>"
-    )
-
-
-def _message_text(message, *, source: str) -> tuple[str, list]:
-    text = (
-        getattr(message, "raw_text", None)
-        or getattr(message, "message", None)
-        or ""
-    )
-    return sanitize_message_text(
-        text,
-        list(getattr(message, "entities", None) or []),
-        source=source,
     )
 
 
@@ -231,17 +219,14 @@ class PostPublisher:
         sent = list(forwarded) if isinstance(forwarded, (list, tuple)) else [forwarded]
         ids = tuple(int(message.id) for message in sent)
         self.state.save_telegram_delivery(item.id, ids)
-        source_has_text = any(_message_text(message, source=item.source)[0].strip() for message in messages)
-        ai_caption = item.ai_caption if not source_has_text else None
+        texts = publication_texts(item, messages)
         for index, (source_message, sent_message) in enumerate(zip(messages, sent)):
             original = (
                 getattr(source_message, "raw_text", None)
                 or getattr(source_message, "message", None)
                 or ""
             )
-            cleaned, entities = _message_text(source_message, source=item.source)
-            if ai_caption and index == 0:
-                cleaned, entities = ai_caption, []
+            cleaned, entities = texts[index]
             has_buttons = bool(
                 getattr(source_message, "reply_markup", None)
                 or getattr(source_message, "buttons", None)
@@ -261,15 +246,10 @@ class PostPublisher:
         return ids
 
     def _max_text_chunks(self, item: QueueItem, messages: list) -> list[str]:
-        cleaned_text = ""
-        entities: list = []
-        for message in messages:
-            cleaned_text, entities = _message_text(message, source=item.source)
-            if cleaned_text:
-                break
-        if not cleaned_text and item.ai_caption:
-            cleaned_text = item.ai_caption
-            entities = []
+        cleaned_text, entities = next(
+            ((text.rstrip(), entities) for text, entities in publication_texts(item, messages)
+             if text.strip()), ("", []),
+        )
         signature_text = self.state.get_setting(
             "signature_text",
             self.default_signature[0],

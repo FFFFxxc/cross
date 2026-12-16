@@ -75,6 +75,26 @@ class AiCaptionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ai.calls), 1)
         sleep.assert_awaited_once_with(1)
 
+    async def test_source_exclusion_and_tags_only_images(self):
+        state = MigrationState(Path(":memory:"))
+        self.addCleanup(state.close)
+        state.set_setting("ai_enabled", "true")
+        self.set_profile(state, 1, "vision")
+        ai = FakeAiClient()
+        for i, (source, kind, text, expected) in enumerate((
+            ("anime_edit_videoo", "image", "", "not_needed"),
+            ("@ANIME_EDIT_VIDEOO", "video", "", "not_needed"),
+            ("an1mehub", "image", "#аниме #анимемемы #мемы #юмор", "generated"),
+            ("an1mehub", "image", "Название #аниме", "not_needed"),
+            ("other", "video", "#аниме", "not_needed"),
+        ), 1):
+            item = state.enqueue(source, str(i), (i,), kind, 5, datetime.now(timezone.utc))
+            state.update_post_metadata(item.id, preview_data=b"img", preview_mime="image/webp")
+            service = AiCaptionService(FakeTelegram(text), state, "secret", client=ai)
+            result = await service.ensure_caption(state.queue_item(item.id))
+            self.assertEqual(result.ai_caption_status, expected)
+        self.assertEqual(len(ai.calls), 1)
+
     def set_profile(self, state, index, *models):
         prefix = f"ai_provider_{index}_"
         state.set_setting(prefix + "base_url", f"https://router{index}.example/v1")

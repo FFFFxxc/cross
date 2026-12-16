@@ -8,6 +8,7 @@ type QueueRow = {
   post_key: string;
   message_ids: string;
   media_kind: string;
+  content_category: string;
   score: number | string;
   published_at: string | Date;
   status: string;
@@ -37,6 +38,7 @@ export async function GET(request: Request) {
       postKey: row.post_key,
       messageIds: JSON.parse(row.message_ids || "[]"),
       mediaKind: row.media_kind,
+      contentCategory: row.content_category,
       score: Number(row.score || 0),
       publishedAt: new Date(row.published_at).toISOString(),
       status: row.status,

@@ -6,7 +6,7 @@ export default function SettingsPage() {
   return (
     <AppShell>
       <div className="page-heading"><div><p className="eyebrow">Автоматика</p><h1>Настройки</h1></div></div>
-      <p className="notice">Порог влияет только на автоматические публикации. Сортировка очереди — только на отображение.</p>
+      <p className="notice">Пороги действуют при автопубликации. Сортировка меняет только порядок карточек на экране.</p>
       <SettingsLoader />
       <AiSettingsLoader />
     </AppShell>

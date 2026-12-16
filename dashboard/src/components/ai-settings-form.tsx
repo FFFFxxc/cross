@@ -127,7 +127,7 @@ export function AiSettingsForm({ initial }: { initial: AiSettingsView }) {
         <div><p className="eyebrow">Vision-подписи</p><h2>Нейросеть</h2></div>
         <label className="switch"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /> Включена</label>
       </div>
-      <p className="source">Подпись создаётся заранее только тогда, когда после удаления ссылок и рекламы исходного текста не осталось.</p>
+      <p className="source">Авторский текст сохраняется. К картинкам без текста или только с хештегами добавляем подпись перед тегами. Для anime_edit_videoo генерация отключена.</p>
       <div className="provider-grid">
         {providers.map((provider) => (
           <fieldset key={provider.index} disabled={busy}>

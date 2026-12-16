@@ -119,6 +119,10 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(post_metrics(post).known)
 
+    def test_remove_orphan_promo_label_only_after_tags(self):
+        self.assertEqual(sanitize_message_text("#аниме #мемы\nТут интереснее:\n", [])[0], "#аниме #мемы")
+        self.assertEqual(sanitize_message_text("Автор: Тут интереснее:", [])[0], "Автор: Тут интереснее:")
+
     def test_sanitizer_removes_every_foreign_link_line(self):
         text = (
             "Обычный текст\n"

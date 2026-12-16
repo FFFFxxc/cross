@@ -20,10 +20,13 @@ export async function POST(
          ai_caption_provider = NULL, ai_caption_error = NULL,
          ai_caption_generated_at = NULL
      WHERE id = $1 AND status IN ('pending', 'candidate')
+       AND lower(ltrim(trim(source), '@')) <> 'anime_edit_videoo'
+       AND ai_caption_status NOT IN ('processing', 'manual')
+       AND preview_data IS NOT NULL
      RETURNING id, ai_caption_status`,
     [id],
   );
-  if (!rows[0]) return privateJson({ error: "Пост уже обработан." }, { status: 409 });
+  if (!rows[0]) return privateJson({ error: "Для этого поста генерация недоступна или уже запущена." }, { status: 409 });
   return privateJson({ item: rows[0] });
 }
 

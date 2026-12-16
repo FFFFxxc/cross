@@ -133,6 +133,34 @@ class PublisherFormattingTests(unittest.TestCase):
 
 
 class PublisherTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tags_follow_caption_on_both_platforms_and_keep_utf16_offsets(self):
+        state = MigrationState(Path(":memory:"))
+        self.addCleanup(state.close)
+        item = state.enqueue("an1mehub", "post", (1,), "image", 1, datetime.now(timezone.utc))
+        state.save_ai_caption(item.id, "Смешно 😄", "test")
+        tag = MessageEntityHashtag(0, 6)
+        msg = SimpleNamespace(id=1, raw_text="#аниме #мемы\n\n", entities=[tag])
+        telegram, remote = FakeTelegramClient({1: msg}), FakeMaxClient()
+        pub = PostPublisher(telegram, state, "dest", remote, default_signature=("TG", "https://t.me/test"))
+        await pub.publish(state.claim_item(item.id))
+        self.assertEqual(telegram.edited[0][2]["text"], "Смешно 😄\n\n#аниме #мемы")
+        self.assertEqual(telegram.edited[0][2]["formatting_entities"][0].offset, 11)
+        self.assertEqual(tag.offset, 0)
+        self.assertTrue(remote.sends[0][0].startswith("Смешно 😄\n\n#аниме #мемы\n\n<a "))
+
+    async def test_cached_ai_never_overrides_edit_channel_or_album_author(self):
+        state = MigrationState(Path(":memory:"))
+        self.addCleanup(state.close)
+        for source, texts in (("anime_edit_videoo", [""]), ("an1mehub", ["#аниме", "Автор"])):
+            messages = {i: SimpleNamespace(id=i, raw_text=t, entities=[]) for i, t in enumerate(texts, 1)}
+            item = state.enqueue(source, "post", tuple(messages), "image", 1, datetime.now(timezone.utc))
+            state.save_ai_caption(item.id, "UNWANTED", "test")
+            telegram, remote = FakeTelegramClient(messages), FakeMaxClient()
+            pub = PostPublisher(telegram, state, "dest", remote, default_signature=("TG", "https://t.me/test"))
+            await pub.publish(state.claim_item(item.id))
+            self.assertFalse(telegram.edited)
+            self.assertNotIn("UNWANTED", remote.sends[0][0])
+
     async def test_known_anime_edit_outputs_real_link_even_if_only_entities_change(self):
         state = MigrationState(Path(":memory:"))
         self.addCleanup(state.close)

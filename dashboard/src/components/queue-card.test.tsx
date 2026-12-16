@@ -30,6 +30,23 @@ const item = {
 afterEach(() => vi.restoreAllMocks());
 
 describe("QueueCard", () => {
+  it("blocks cached AI for edits, including pictures", () => {
+    render(<QueueCard item={{ ...item, source: "anime_edit_videoo", mediaKind: "image", captionExcerpt: "", aiCaption: "Старый текст" }} onChanged={vi.fn()} />);
+    expect(screen.queryByText("Старый текст")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Сгенерировать/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/AI отключён/)).toBeInTheDocument();
+  });
+
+  it("keeps hashtags under the generated line and asks before skipping", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const fetch = vi.spyOn(globalThis, "fetch");
+    render(<QueueCard item={{ ...item, mediaKind: "image", captionExcerpt: "#аниме", aiCaption: "Шутка", aiCaptionStatus: "generated" }} onChanged={vi.fn()} />);
+    expect(screen.getByRole("heading")).toHaveTextContent("Шутка #аниме");
+    fireEvent.click(screen.getByRole("button", { name: "Пропустить" }));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("renders preview, caption, metrics, source and actions", () => {
     render(<QueueCard item={item} onChanged={vi.fn()} />);
     expect(screen.getByRole("img", { name: /сильный аниме-пост/i })).toHaveAttribute(
@@ -81,7 +98,7 @@ describe("QueueCard", () => {
       aiCaptionStatus: "generated",
       aiCaptionProvider: "1:vision",
     }} onChanged={vi.fn()} />);
-    expect(screen.getAllByText("Когда сенсей опять всё понял")).toHaveLength(2);
+    expect(screen.getAllByText("Когда сенсей опять всё понял")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Сгенерировать заново" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/queue/item-1/ai-caption",

@@ -25,13 +25,15 @@ export function QueueClient({ initialSearch = "" }: { initialSearch?: string }) 
     let active = true;
     const query = new URLSearchParams(search);
     query.set("limit", "24");
-    api<QueueResponse>(`/api/queue?${query.toString()}`)
-      .then((result) => { if (active) setData(result); })
-      .catch((reason) => {
-        if (active) setError(reason instanceof Error ? reason.message : "Не удалось загрузить очередь.");
-      })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+    const timer = window.setTimeout(() => {
+      api<QueueResponse>(`/api/queue?${query.toString()}`)
+        .then((result) => { if (active) setData(result); })
+        .catch((reason) => {
+          if (active) setError(reason instanceof Error ? reason.message : "Не удалось загрузить очередь.");
+        })
+        .finally(() => { if (active) setLoading(false); });
+    }, query.has("source") ? 250 : 0);
+    return () => { active = false; window.clearTimeout(timer); };
   }, [search, refreshKey]);
 
   const reload = useCallback(() => {
@@ -40,31 +42,41 @@ export function QueueClient({ initialSearch = "" }: { initialSearch?: string }) 
     setRefreshKey((value) => value + 1);
   }, []);
 
+  const waiting = data.items.some(item => ["manual", "processing"].includes(item.aiCaptionStatus));
+  useEffect(() => {
+    if (!waiting || error || loading) return;
+    const timer = window.setTimeout(() => setRefreshKey(value => value + 1), 5000);
+    return () => window.clearTimeout(timer);
+  }, [waiting, data, error, loading]);
+
   function change(name: string, value: string) {
     const next = new URLSearchParams(search);
     if (value) next.set(name, value); else next.delete(name);
     if (name !== "cursor") next.delete("cursor");
     const serialized = next.toString();
+    if (serialized === search) return;
     setLoading(true);
     setError("");
     setSearch(serialized);
     window.history.replaceState(null, "", serialized ? `/queue?${serialized}` : "/queue");
   }
 
+  const plural = new Intl.PluralRules("ru-RU").select(data.total);
+  const noun = plural === "one" ? "пост" : plural === "few" ? "поста" : "постов";
   return (
     <AppShell>
       <div className="page-heading">
-        <div><p className="eyebrow">Контент</p><h1>Очередь</h1></div>
-        <strong>{data.total} постов</strong>
+        <h1>Очередь</h1>
+        {!error && !loading && <strong>{data.total} {noun}</strong>}
       </div>
       <QueueControls params={params} onChange={change} />
       {loading ? <p className="notice">Загружаю очередь…</p> : null}
-      {error ? <p className="notice error" role="alert">{error}</p> : null}
+      {error ? <div className="notice error" role="alert">{error} <button type="button" onClick={reload}>Повторить</button></div> : null}
       {!loading && !error && data.items.length === 0 ? <p className="notice">По этим фильтрам постов нет.</p> : null}
       <div className="queue-grid">
-        {data.items.map((item) => <QueueCard key={item.id} item={item} onChanged={reload} />)}
+        {!loading && !error && data.items.map((item) => <QueueCard key={item.id} item={item} onChanged={reload} />)}
       </div>
-      {data.nextCursor ? (
+      {!loading && !error && data.nextCursor ? (
         <button type="button" className="load-more" onClick={() => change("cursor", data.nextCursor!)}>Следующая страница</button>
       ) : null}
     </AppShell>

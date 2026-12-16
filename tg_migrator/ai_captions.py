@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image
 
 from .previews import capture_preview
-from .selection import sanitize_message_text
+from .caption_policy import allows_caption, clean_parts, excluded
 from .state import MigrationState, QueueItem
 from .telegram_reads import read_messages
 
@@ -355,18 +355,6 @@ class AiCaptionClient:
         raise AiCaptionGenerationError(failures)
 
 
-def cleaned_source_text(messages) -> str:
-    for message in messages:
-        raw = getattr(message, "raw_text", None) or getattr(message, "message", None) or ""
-        cleaned, _ = sanitize_message_text(
-            raw,
-            list(getattr(message, "entities", None) or []),
-        )
-        if cleaned.strip():
-            return cleaned.strip()
-    return ""
-
-
 class AiCaptionService:
     def __init__(
         self,
@@ -495,6 +483,11 @@ class AiCaptionService:
         *,
         already_claimed: bool = False,
     ) -> QueueItem:
+        if excluded(item.source):
+            if item.ai_caption_status not in {"not_needed", "dismissed"}:
+                self.state.mark_ai_caption_not_needed(item.id)
+                return self.state.queue_item(item.id) or item
+            return item
         if not self.enabled() or item.ai_caption_status in {"generated", "not_needed", "no_preview", "dismissed"}:
             return item
         if item.ai_caption_status == "processing" and not already_claimed:
@@ -515,7 +508,7 @@ class AiCaptionService:
                 else await read_messages(self.telegram_client, item)
             )
             loaded_messages = [message for message in loaded_messages if message is not None]
-            if cleaned_source_text(loaded_messages):
+            if not allows_caption(item, clean_parts(item, loaded_messages)):
                 self.state.mark_ai_caption_not_needed(item.id)
                 return self.state.queue_item(item.id) or item
             preview_data = item.preview_data

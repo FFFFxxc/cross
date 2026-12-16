@@ -7,20 +7,25 @@ export function ActionButton({
   pendingLabel,
   className,
   onAction,
+  confirmText,
+  waitForWorker = false,
 }: {
   label: string;
   pendingLabel: string;
   className?: string;
   onAction: () => Promise<void>;
+  confirmText?: string;
+  waitForWorker?: boolean;
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   async function run() {
-    if (pending) return;
+    if (pending || (confirmText && !window.confirm(confirmText))) return;
     setPending(true);
     setError("");
     try {
       await onAction();
+      if (!waitForWorker) setPending(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Ошибка действия.");
       setPending(false);

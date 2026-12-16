@@ -9,6 +9,11 @@ type Activity = {
   completedAt: string | null;
 };
 
+export function activityStatus(status: string) {
+  const names: Record<string, string> = { pending: "Ожидает", processing: "В работе", completed: "Готово", failed: "Ошибка" };
+  return names[status] || status;
+}
+
 export function ActivityList({ actions }: { actions: Activity[] }) {
   if (!actions.length) return <p className="notice">Действий пока нет.</p>;
   return (
@@ -16,7 +21,7 @@ export function ActivityList({ actions }: { actions: Activity[] }) {
       {actions.map((action) => (
         <article className="panel activity-row" key={action.id}>
           <div><strong>{activityLabel(action.kind)}</strong><p>{action.id}{action.queueItemId ? ` · ${action.queueItemId}` : ""}</p></div>
-          <div><span className="badge-text">{action.status}</span><p>{new Date(action.createdAt).toLocaleString("ru-RU")}</p></div>
+          <div><span className="badge-text">{activityStatus(action.status)}</span><p>{new Date(action.createdAt).toLocaleString("ru-RU")}</p></div>
           {action.result ? <code>{JSON.stringify(action.result)}</code> : null}
           {action.error ? <p className="error">{action.error}</p> : null}
         </article>

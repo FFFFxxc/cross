@@ -23,7 +23,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </header>
       <nav className="nav" aria-label="Основная навигация">
         {LINKS.map(([href, label]) => (
-          <Link key={href} href={href} className={pathname === href ? "active" : ""}>
+          <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined} className={pathname === href ? "active" : ""}>
             {label}
           </Link>
         ))}
