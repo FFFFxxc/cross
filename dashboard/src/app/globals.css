@@ -70,8 +70,8 @@ textarea { padding: 12px; resize: vertical; }
 .source, .date { font-size: 12px; overflow-wrap: anywhere; }
 .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 16px 0; }
 .metrics div { background: var(--panel-2); border-radius: 10px; padding: 9px; min-width: 0; }
-.metrics dt { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.metrics dd { margin: 4px 0 0; font-weight: 800; }
+.metrics dt { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.metrics dd { overflow-wrap: anywhere; margin: 4px 0 0; font-weight: 800; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .action-wrap { display: grid; gap: 4px; flex: 1 1 130px; }
 .action-wrap button { width: 100%; }
@@ -133,6 +133,7 @@ body > main:only-child form { width: min(420px, 100%); display: grid; gap: 12px;
 }
 
 @media (max-width: 710px) {
+  .queue-grid { grid-template-columns: 1fr; }
   .nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 5px 8px; gap: 2px; }
   .nav a { display: grid; place-items: center; padding: 4px; min-height: 42px; white-space: normal; overflow-wrap: anywhere; font-size: 14px; }
 }
@@ -148,7 +149,6 @@ body > main:only-child form { width: min(420px, 100%); display: grid; gap: 12px;
   .status-grid { gap: 8px; }
   .service-row { grid-column: 1 / -1; }
   .hero .button { text-align: center; }
-  .queue-grid { grid-template-columns: 1fr; }
   .provider-grid { grid-template-columns: 1fr; }
   .form-grid, .inline-form, .new-slot, .slot-row { grid-template-columns: 1fr; }
   .form-grid .wide { grid-column: auto; }
